@@ -1,0 +1,195 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Gift Race</title>
+<meta name="claude:search" content="Gift Race é um jogo de corrida de bolinhas para lives. Espectadores entram, presentes dão impulso e um ranking guarda as vitórias. Visual 2D colorido, com presentes simulados para teste.">
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box}html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:#2b2163;color:#fff;font:500 15px Fredoka,system-ui,sans-serif}
+main{max-width:1100px;margin:auto;padding:8px}
+#stage{position:relative;height:min(62vh,600px);min-height:340px;border-radius:18px;overflow:hidden;background:#54c2ff}
+#stage.full{position:fixed;inset:0;height:100%;border-radius:0;z-index:9}
+#stage:fullscreen{height:100%;border-radius:0}
+canvas{display:block;width:100%;height:100%}
+#fsx{position:absolute;right:6px;bottom:6px;opacity:.6}
+button,select,input{font:inherit;border:0;border-radius:12px;padding:9px 13px}
+button{background:#7b4ddb;color:#fff;cursor:pointer;box-shadow:0 4px 0 #0005}button:active{transform:translateY(3px);box-shadow:none}
+.g{background:#25a244}.b{background:#1877d6}.r{background:#d6336c}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+.grid{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(260px,1fr))}
+section{background:#3d2f86;border-radius:16px;padding:12px;overflow-wrap:anywhere}h2{margin:0 0 6px;font-size:18px;color:#ffd43b}
+li{margin:5px 0}ul,ol{padding-left:20px;margin:0}input,select{max-width:100%}
+</style></head><body><main>
+<div id="stage"><canvas id="c" aria-label="Pista da corrida"></canvas><button id="fsx">⛶</button></div>
+<div class="row"><button class="g" id="start">▶ Iniciar</button><button id="pause">⏸ Pausar</button><button class="b" id="reset">↻ Reiniciar</button><button id="full">⛶ Tela cheia</button></div>
+<div class="grid">
+<section><h2>Modo teste</h2>
+<div class="row"><button id="bot">+1 espectador</button><button id="bot3">+3 espectadores</button><button id="auto">Simular live: desligado</button></div>
+<div class="row"><input id="name" placeholder="@usuario" maxlength="20"><button class="g" id="join">Entrar</button></div>
+<div class="row">Enviar de <select id="who"></select><select id="qty"><option>1</option><option>5</option><option>10</option></select></div>
+<div class="row" id="gifts"></div><div id="log" aria-live="polite"></div></section>
+<section><h2 id="pt">Jogadores</h2><ul id="players"></ul></section>
+<section><h2>Ranking</h2><ol id="rank"></ol><p id="streak"></p><h2>Últimas corridas</h2><ul id="hist"></ul><div class="row"><button class="r" id="wipe">Apagar ranking</button></div></section>
+<section><h2>Live do TikTok</h2><p id="ws" aria-live="polite">Desconectado.</p>
+<div class="row"><input id="tu" placeholder="Seu @ do TikTok" autocapitalize="none"><input id="tk" type="password" placeholder="Chave da Euler Stream" autocomplete="off"></div>
+<div class="row"><button class="b" id="connect">Conectar à live</button><button class="r" id="off">Desconectar</button></div>
+<p id="real">Presentes reais recebidos: 0</p><p>Serviço não oficial (eulerstream.com). A chave fica salva só neste navegador.</p></section>
+</div></main>
+<script>
+const $=i=>document.getElementById(i),cv=$('c'),x=cv.getContext('2d'),stage=$('stage');
+const COL=['#2196f3','#ff4f9a','#3ccf4e','#9b51e0','#ff9f1c','#ffd21f','#19c7c7','#ef4444'],MAX=8;
+const GIFTS={rosa:{n:'🌹 Rosa',p:.025,d:1.5},bone:{n:'🧢 Boné',p:.05,d:2},presente:{n:'🎁 Presente',p:.08,d:2.5},turbo:{n:'🚀 Turbo',p:.12,d:3}};
+let players=[],queue=[],state='lobby',timer=0,paused=false,winner=null,parts=[],auto=false,botN=0,clock=0;
+let data={wins:{},last:null,cur:0,best:0,bestName:'',hist:[]};
+try{Object.assign(data,JSON.parse(localStorage.getItem('giftrace'))||{})}catch(e){}
+const save=()=>{try{localStorage.setItem('giftrace',JSON.stringify(data))}catch(e){}};
+const key=n=>n.trim().replace(/^@/,'').toLowerCase();
+const find=n=>players.find(p=>p.id===key(n));
+const say=t=>$('log').textContent=t;
+function join(n,label){
+  const id=key(n);if(!id||find(n))return false;
+  const p={id,name:label||n.trim().replace(/^@/,''),pos:0,boosts:[]};
+  if(state==='race'||state==='win'||players.length>=MAX){if(!queue.some(q=>q.id===id))queue.push(p);say(p.name+' entra na próxima corrida');return false}
+  p.color=COL.find(c=>!players.some(q=>q.color===c));p.face=COL.indexOf(p.color)%3;players.push(p);
+  if(state==='lobby'&&players.length>=3){state='count';timer=5}
+  ui();return true}
+function gift(user,type,qty=1,label){
+  const g=GIFTS[type];if(!g||!key(user))return;
+  let p=find(user);if(!p){join(user,label);p=find(user)}
+  if(!p)return;
+  say(p.name+' enviou '+qty+'× '+g.n+(state==='race'?'':' (boost só durante a corrida)'));
+  if(state!=='race'||paused)return;
+  p.boosts.push({s:g.p*Math.min(Math.sqrt(qty),4),t:g.d,txt:g.n+(qty>1?' ×'+qty:'')});
+  burst(p,30)}
+function burst(p,n){for(let i=0;i<n;i++)parts.push({p,dx:0,dy:(Math.random()-.5)*20,vx:-40-Math.random()*160,vy:(Math.random()-.5)*90,l:1,c:i%2?p.color:'#fff'})}
+function lobby(){
+  players.forEach(p=>{p.pos=0;p.boosts=[]});winner=null;parts=[];state='lobby';paused=false;
+  if(players.length>=3){state='count';timer=5}ui()}
+function next(){players=[];const q=queue;queue=[];lobby();q.forEach(p=>join(p.id,p.name));ui()}
+function win(p){
+  winner=p;state='win';timer=7;
+  const w=data.wins[p.id]||(data.wins[p.id]={name:p.name,n:0});w.n++;w.name=p.name;
+  data.cur=data.last===p.id?data.cur+1:1;data.last=p.id;
+  if(data.cur>data.best){data.best=data.cur;data.bestName=p.name}
+  data.hist.unshift({name:p.name,n:players.length,at:new Date().toLocaleString('pt-BR')});data.hist.length=Math.min(data.hist.length,10);
+  save();ui()}
+function update(dt){
+  if(paused)return;clock+=dt;
+  if(state==='count'){timer-=dt;if(timer<=0)state='race'}
+  else if(state==='win'){timer-=dt;if(timer<=0)next()}
+  else if(state==='race'){
+    players.forEach((p,i)=>{
+      let v=.04+Math.sin(clock*2+i*2.3)*.008+Math.random()*.008;
+      p.boosts.forEach(b=>{v+=b.s;b.t-=dt});p.boosts=p.boosts.filter(b=>b.t>0);
+      p.pos+=Math.min(v,.3)*dt;if(p.boosts.length)burst(p,1)});
+    const lead=[...players].sort((a,b)=>b.pos-a.pos)[0];
+    if(lead&&lead.pos>=1)win(lead)}
+  parts.forEach(q=>{q.l-=dt*1.6;q.dx+=q.vx*dt;q.dy+=q.vy*dt});parts=parts.filter(q=>q.l>0).slice(-300)}
+const circle=(a,b,r,c)=>{x.fillStyle=c;x.beginPath();x.arc(a,b,r,0,7);x.fill()};
+function text(t,a,b,s,c='#fff',al='center',max){x.font=`700 ${s}px Fredoka,system-ui`;x.textAlign=al;x.lineJoin='round';x.lineWidth=s/4;x.strokeStyle='#2b2163';x.strokeText(t,a,b,max);x.fillStyle=c;x.fillText(t,a,b,max)}
+function face(a,b,r,c,f){
+  circle(a,b,r,c);x.lineWidth=2;x.strokeStyle='#0005';x.stroke();circle(a-r*.4,b-r*.45,r*.2,'#fff9');
+  x.strokeStyle='#1c1440';x.lineWidth=Math.max(2,r*.12);
+  for(const s of[-1,1]){const e=a+s*r*.35;if(f===1){x.beginPath();x.arc(e,b,r*.16,3.14,6.28);x.stroke()}else circle(e,b-r*.05,r*.13,'#1c1440');
+    if(f===2){x.beginPath();x.moveTo(e+s*r*.2,b-r*.38);x.lineTo(e-s*r*.15,b-r*.22);x.stroke()}
+    circle(a+s*r*.6,b+r*.25,r*.13,'#ff8fb1aa')}
+  x.beginPath();x.arc(a,b+r*.2,r*.28,0,3.14);x.fillStyle='#1c1440';x.fill()}
+function draw(){
+  const W=cv.clientWidth,H=cv.clientHeight,d=window.devicePixelRatio||1;
+  if(cv.width!==Math.round(W*d)||cv.height!==Math.round(H*d)){cv.width=Math.round(W*d);cv.height=Math.round(H*d)}
+  x.setTransform(d,0,0,d,0,0);
+  const top=H*.3,h=H*.64,lh=h/Math.max(players.length,3),r=Math.min(lh*.3,W*.045,32),x0=r+12,x1=W-Math.max(46,W*.08);
+  x.fillStyle='#54c2ff';x.fillRect(0,0,W,H);
+  for(let i=0;i<4;i++){const a=(i*W*.31+clock*9)%(W+120)-60,b=H*(.07+(i%2)*.09);circle(a,b,18,'#fff');circle(a+20,b-8,23,'#fff');circle(a+44,b,17,'#fff')}
+  for(let a=0;a<W+40;a+=45)circle(a,top-10,28+(a%90?10:0),'#2f9e44');
+  x.fillStyle='#63d04f';x.fillRect(0,top-6,W,H);x.fillStyle='#e8645a';x.fillRect(0,top,W,h);
+  x.fillStyle='#fff';for(let i=0;i<=Math.max(players.length,3);i++)x.fillRect(0,top+i*lh-1,W,2);
+  const s=12;for(let j=0;j*s<h;j++)for(let i=0;i<3;i++){x.fillStyle=(i+j)%2?'#111':'#fff';x.fillRect(x1+i*s,top+j*s,s,Math.min(s,h-j*s))}
+  text('🏁',x1+18,top-8,30);
+  const at=p=>[x0+(x1-x0)*Math.min(p.pos,1),top+(players.indexOf(p)+.62)*lh];
+  parts.forEach(q=>{if(!players.includes(q.p))return;const[a,b]=at(q.p);x.globalAlpha=Math.max(q.l,0);circle(a-r+q.dx,b+q.dy,4*q.l+1,q.c);x.globalAlpha=1});
+  players.forEach(p=>{const[a,c]=at(p),b=c+(state==='race'?Math.sin(clock*14+a)*2:0);
+    if(p.boosts.length){x.fillStyle='#fff9';for(let i=-1;i<2;i++)x.fillRect(a-r*3.2,b+i*r*.5,r*2,3)}
+    face(a,b,r,p.color,p.face);
+    const fs=Math.min(15,Math.max(10,lh*.24));x.font=`700 ${fs}px Fredoka,system-ui`;const half=x.measureText(p.name).width/2+4;
+    text(p.name,Math.max(half,Math.min(a,W-half)),b-r-4,fs);
+    if(p.boosts.length)text(p.boosts.at(-1).txt,a+r+6,b+4,12,'#ffd43b','left')});
+  text('GIFT RACE',10,34,Math.min(34,W*.07),'#ffd43b','left');
+  Object.values(data.wins).sort((a,b)=>b.n-a.n).slice(0,3).forEach((w,i)=>text(`${i+1}º ${w.name}: ${w.n}`,W-8,20+i*18,13,'#fff','right',W*.4));
+  const big=Math.min(28,W*.055),cy=top*.68;
+  if(state==='lobby')text(`Faltam ${3-players.length} jogador(es) para começar`,W/2,cy+14,big*.75,'#fff','center',W-16);
+  if(state==='count'){text('Começa em',W/2,cy-22,big*.8);text(Math.ceil(timer),W/2,cy+24,big*1.8,'#ffd43b')}
+  if(state==='win'){x.fillStyle='#2b2163dd';x.fillRect(0,0,W,H);
+    for(let i=0;i<60;i++)circle((i*97)%W,(i*53+clock*90)%H,4,COL[i%8]);
+    text('👑 Venceu!',W/2,H*.28,big*1.6,'#ffd43b');face(W/2,H*.52,Math.min(60,H*.13),winner.color,1);text(winner.name,W/2,H*.76,big*1.3,'#fff','center',W-20);text('Nova rodada em '+Math.ceil(timer),W/2,H*.9,16)}
+  if(paused)text('⏸ Pausado',W/2,H/2,34)}
+function list(id,items){const el=$(id);el.textContent='';items.forEach(t=>{const li=document.createElement('li');li.textContent=t;el.append(li)});if(!items.length)el.textContent='Ninguém ainda.'}
+function ui(){
+  $('pt').textContent=`Jogadores (${players.length}/${MAX})`+(queue.length?`, ${queue.length} na fila`:'');
+  list('players',players.map(p=>p.name+' '));
+  [...$('players').children].forEach((li,i)=>{li.style.color=players[i].color;const b=document.createElement('button');b.textContent='Remover';b.onclick=()=>{players.splice(i,1);if(state==='count'&&players.length<3)state='lobby';if(state==='race'&&!players.length)state='lobby';ui()};li.append(b)});
+  const sel=$('who'),old=sel.value;sel.textContent='';players.forEach(p=>sel.add(new Option(p.name,p.id)));if(find(old||''))sel.value=old;
+  list('rank',Object.values(data.wins).sort((a,b)=>b.n-a.n).slice(0,10).map(w=>`${w.name}: ${w.n} vitória(s)`));
+  $('streak').textContent=data.best?`🔥 Maior sequência: ${data.best} (${data.bestName})`:'';
+  list('hist',data.hist.map(h=>`${h.name} venceu (${h.n} jogadores), ${h.at}`));
+  $('pause').textContent=paused?'▶ Continuar':'⏸ Pausar'}
+const bot=()=>{let n;do n=['LendaBR','AmigoDaLive','Pipoca','TurboAna','ZeRapido','Bia','Guga','Nina'][botN%8]+(botN>7?botN:'');while(botN++,find(n)||queue.some(q=>q.id===key(n)));join(n)};
+$('bot').onclick=bot;$('bot3').onclick=()=>{bot();bot();bot()};
+$('join').onclick=()=>{const n=$('name').value;if(!key(n))return say('Digite um nome');if(find(n))return say('Esse usuário já está na corrida');join(n);$('name').value=''};
+Object.entries(GIFTS).forEach(([k,g])=>{const b=document.createElement('button');b.textContent=g.n;b.onclick=()=>{const p=find($('who').value||'');p?gift(p.id,k,+$('qty').value):say('Adicione um jogador primeiro')};$('gifts').append(b)});
+$('auto').onclick=()=>{auto=!auto;$('auto').textContent='Simular live: '+(auto?'ligado':'desligado')};
+setInterval(()=>{if(!auto||paused)return;if(state==='race'&&players.length){const p=players[Math.random()*players.length|0];gift(p.id,Object.keys(GIFTS)[Math.random()*Math.random()*4|0])}else if(players.length<6)bot()},900);
+$('start').onclick=()=>{if(paused)paused=false;else if(state==='win')next();else if(state!=='race'){if(players.length<3)return say('São necessários 3 jogadores');state='count';timer=5}ui()};
+$('pause').onclick=()=>{paused=!paused;ui()};
+$('reset').onclick=()=>state==='win'?next():lobby();
+let armed=0;$('wipe').onclick=()=>{if(Date.now()-armed>3000){armed=Date.now();$('wipe').textContent='Toque de novo para apagar';return}data={wins:{},last:null,cur:0,best:0,bestName:'',hist:[]};save();$('wipe').textContent='Apagar ranking';ui()};
+function full(){
+  if(document.fullscreenElement)return document.exitFullscreen();
+  if(stage.classList.contains('full'))return stage.classList.remove('full');
+  const fb=()=>stage.classList.add('full');
+  stage.requestFullscreen?stage.requestFullscreen().catch(fb):fb()}
+$('full').onclick=$('fsx').onclick=full;
+// Integração real: WebSocket hospedado da Euler Stream (sem PC)
+const streak={},seen=new Set();let sock,retry,want=false,real=0,lock;
+const st=t=>$('ws').textContent=t;
+function event(type,d){
+  const u=d.user||{},user=u.uniqueId||u.displayId||d.uniqueId;if(!user)return;
+  const nick=u.nickname||d.nickname||user,id=d.common?.msgId||d.msgId;
+  if(id){if(seen.has(id))return;seen.add(id);if(seen.size>500)seen.delete(seen.values().next().value)}
+  if(/chat/i.test(type)){if(/^!?(entrar|corrida)$/i.test((d.comment||d.content||'').trim()))join(user,nick);return}
+  if(!/gift/i.test(type))return;
+  const g=d.giftDetails||d.gift||d.extendedGiftInfo||{};
+  const name=g.giftName||g.name||d.giftName||'',c=Number(g.diamondCount||d.diamondCount)||1;
+  const kind=/rose|rosa/i.test(name)?'rosa':c>=100?'turbo':c>=30?'presente':c>=5?'bone':'rosa';
+  let q=Number(d.repeatCount)||1;
+  if(Number(g.giftType||g.type||d.giftType)===1){const k=user+'|'+(d.giftId||name)+'|'+(d.groupId||''),prev=streak[k]||0;streak[k]=Math.max(q,prev);q-=prev;if(Number(d.repeatEnd))delete streak[k]}
+  if(q>0){real+=q;$('real').textContent=`Presentes reais recebidos: ${real} (último: ${nick}, ${name||'sem nome'})`;gift(user,kind,q,nick)}}
+function receive(raw){
+  try{const m=JSON.parse(raw);(m.messages||[m]).forEach(e=>event(e.type||e.event||'',e.data||{}))}
+  catch(e){st('Chegou uma mensagem que o jogo não conseguiu ler.')}}
+function connect(){
+  clearTimeout(retry);if(sock){sock.onclose=null;sock.close()}
+  const user=key($('tu').value),api=$('tk').value.trim();
+  if(!user||!api){want=false;return st('Preencha seu @ e a chave.')}
+  try{localStorage.setItem('giftrace-live',JSON.stringify({user,api}))}catch(e){}
+  want=true;st('Conectando…');
+  const again=(t,s)=>{st(t+` Nova tentativa em ${s} s.`);retry=setTimeout(connect,s*1000)};
+  try{sock=new WebSocket('wss://ws.eulerstream.com?'+new URLSearchParams({uniqueId:user,apiKey:api}))}catch(e){return again('O navegador bloqueou a conexão.',30)}
+  let opened=false;const ws=sock;
+  setTimeout(()=>{if(want&&sock===ws&&!opened){ws.onclose=ws.onopen=null;ws.close();again(/claude/.test(location.hostname)?'Este link do claude.ai não permite conectar. Use o endereço do GitHub Pages.':'Sem resposta em 15 s. Confira se a live está no ar, o @ e a chave.',15)}},15000);
+  sock.onopen=()=>{opened=true;st('Conectado a @'+user+'. Aguardando eventos.')};
+  sock.onmessage=e=>receive(e.data);
+  sock.onclose=e=>{if(!want)return;
+    if(e.code===4401||e.code===4403){want=false;return st('Chave recusada ou sem permissão (código '+e.code+').')}
+    if(e.code===4400){want=false;return st('Usuário ou opção inválida (código 4400).')}
+    if(e.code===4404)return again('Sua live não está no ar.',30);
+    if(e.code===4429)return again('Limite de conexões atingido.',60);
+    again(opened?`Conexão caiu (código ${e.code}).`:'Não conectou. No link do claude.ai a conexão é bloqueada: use a versão hospedada.',15)}}
+$('connect').onclick=()=>{connect();navigator.wakeLock?.request('screen').then(l=>lock=l).catch(()=>{})};
+$('off').onclick=()=>{want=false;clearTimeout(retry);if(sock){sock.onclose=null;sock.close()}st('Desconectado.')};
+try{const c=JSON.parse(localStorage.getItem('giftrace-live'))||{};$('tu').value=c.user||'';$('tk').value=c.api||''}catch(e){}
+let last=0;
+function loop(t){update(Math.min((t-last)/1000,.05));last=t;draw();requestAnimationFrame(loop)}
+ui();requestAnimationFrame(loop);
+</script></body></html>
